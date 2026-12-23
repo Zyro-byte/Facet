@@ -1,0 +1,119 @@
+format_version: "13"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+
+meta:
+  bitrise.io:
+    stack: osx-xcode-latest-stable
+    machine_type_id: g2.mac.large
+
+trigger_map:
+  - push_branch: fix/configurable-bundle-identifiers
+    workflow: ios_device_ipa
+
+workflows:
+  ios_device_ipa:
+    title: Facet - signed iOS device IPA
+    steps:
+      - git-clone@8: {}
+      - certificate-and-profile-installer@1: {}
+      - script@1:
+          title: Generate project and archive for real iPhone
+          inputs:
+            - content: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                echo "Xcode version:"
+                xcodebuild -version
+
+                brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+                xcodegen generate
+
+                PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+                PROFILE_FILE=""
+                PROFILE_PLIST=""
+                PROFILE_NAME=""
+                PROFILE_UUID=""
+                TEAM_ID=""
+                BUNDLE_ID=""
+
+                shopt -s nullglob
+                for candidate in "$PROFILE_DIR"/*.mobileprovision; do
+                  decoded="$(mktemp)"
+                  if ! security cms -D -i "$candidate" > "$decoded" 2>/dev/null; then
+                    rm -f "$decoded"
+                    continue
+                  fi
+                  app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$decoded" 2>/dev/null || true)
+                  team=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$decoded" 2>/dev/null || true)
+                  name=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$decoded" 2>/dev/null || true)
+                  uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$decoded" 2>/dev/null || true)
+                  if [[ -n "$app_id" && -n "$team" && "$app_id" == "$team".* && "$app_id" != *"*"* ]]; then
+                    PROFILE_FILE="$candidate"
+                    PROFILE_PLIST="$decoded"
+                    PROFILE_NAME="$name"
+                    PROFILE_UUID="$uuid"
+                    TEAM_ID="$team"
+                    BUNDLE_ID="${app_id#"$team".}"
+                    break
+                  fi
+                  rm -f "$decoded"
+                done
+
+                if [[ -z "$PROFILE_FILE" ]]; then
+                  echo "ERROR: No explicit-bundle-ID provisioning profile was installed by Bitrise."
+                  echo "Upload the matching development .mobileprovision and .p12 in Bitrise Project Settings > Code signing."
+                  exit 1
+                fi
+
+                echo "Using provisioning profile: $PROFILE_NAME"
+                echo "Profile UUID: $PROFILE_UUID"
+                echo "Team: $TEAM_ID"
+                echo "App bundle ID from profile: $BUNDLE_ID"
+
+                GET_TASK_ALLOW=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:get-task-allow' "$PROFILE_PLIST" 2>/dev/null || echo false)
+                if [[ "$GET_TASK_ALLOW" == "true" ]]; then
+                  EXPORT_METHOD="development"
+                  SIGNING_IDENTITY="Apple Development"
+                else
+                  echo "ERROR: The installed profile is not a development profile."
+                  echo "For this device-specific build, upload a Development provisioning profile."
+                  exit 1
+                fi
+
+                DERIVED="$BITRISE_SOURCE_DIR/build/DerivedData"
+                ARCHIVE="$BITRISE_DEPLOY_DIR/Facet.xcarchive"
+                EXPORT_DIR="$BITRISE_DEPLOY_DIR/export"
+                mkdir -p "$BITRISE_DEPLOY_DIR" "$EXPORT_DIR"
+
+                set -o pipefail
+                xcodebuild                   -project "$BITRISE_SOURCE_DIR/Facet.xcodeproj"                   -scheme Facet                   -configuration Release                   -destination 'generic/platform=iOS'                   -derivedDataPath "$DERIVED"                   -archivePath "$ARCHIVE"                   PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID"                   DEVELOPMENT_TEAM="$TEAM_ID"                   CODE_SIGN_STYLE=Manual                   CODE_SIGNING_ALLOWED=YES                   CODE_SIGNING_REQUIRED=YES                   CODE_SIGN_IDENTITY="$SIGNING_IDENTITY"                   PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"                   archive
+
+                cat > "$BITRISE_SOURCE_DIR/ExportOptions.plist" <<PLIST
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0">
+                <dict>
+                  <key>method</key><string>$EXPORT_METHOD</string>
+                  <key>signingStyle</key><string>manual</string>
+                  <key>teamID</key><string>$TEAM_ID</string>
+                  <key>provisioningProfiles</key>
+                  <dict><key>$BUNDLE_ID</key><string>$PROFILE_NAME</string></dict>
+                  <key>stripSwiftSymbols</key><true/>
+                  <key>compileBitcode</key><false/>
+                  <key>manageAppVersionAndBuildNumber</key><false/>
+                </dict>
+                </plist>
+                PLIST
+
+                xcodebuild -exportArchive                   -archivePath "$ARCHIVE"                   -exportPath "$EXPORT_DIR"                   -exportOptionsPlist "$BITRISE_SOURCE_DIR/ExportOptions.plist"
+
+                IPA="$(find "$EXPORT_DIR" -maxdepth 1 -name '*.ipa' -print -quit)"
+                if [[ -z "$IPA" || ! -s "$IPA" ]]; then
+                  echo "ERROR: Xcode did not export an IPA."
+                  exit 1
+                fi
+                cp "$IPA" "$BITRISE_DEPLOY_DIR/Facet-signed.ipa"
+                echo "Signed device IPA created: $BITRISE_DEPLOY_DIR/Facet-signed.ipa"
+      - deploy-to-bitrise-io@2: {}
