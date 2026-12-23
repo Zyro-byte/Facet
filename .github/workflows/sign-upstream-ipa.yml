@@ -1,13 +1,7 @@
-name: Build Facet IPA (in-app badge actions)
+name: Build signed Facet IPA (no extensions)
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Upstream release tag, or 'latest'"
-        required: false
-        default: latest
-        type: string
 
 permissions:
   contents: read
@@ -15,29 +9,17 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Download upstream IPA
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          if [[ "$RELEASE_TAG" == "latest" || -z "$RELEASE_TAG" ]]; then
-            api="https://api.github.com/repos/huami1314/Facet/releases/latest"
-          else
-            api="https://api.github.com/repos/huami1314/Facet/releases/tags/$RELEASE_TAG"
-          fi
-          curl -fsSL "$api" -o "$RUNNER_TEMP/release.json"
-          python3 - "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/asset-url" <<'PY'
-          import json, sys
-          data=json.load(open(sys.argv[1]))
-          assets=[a for a in data.get("assets",[]) if a.get("name","").startswith("Facet_") and a.get("name","").endswith(".ipa")]
-          if not assets: raise SystemExit("No upstream Facet .ipa asset found.")
-          open(sys.argv[2],"w").write(assets[0]["browser_download_url"])
-          PY
-          curl -fL "$(cat "$RUNNER_TEMP/asset-url")" -o "$RUNNER_TEMP/Facet-upstream.ipa"
+      - name: Check out this Facet source branch
+        uses: actions/checkout@v4
+        with:
+          ref: fix/configurable-bundle-identifiers
 
-      - name: Import certificate and app profile
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Import signing certificate and profile
         env:
           IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
@@ -53,8 +35,8 @@ jobs:
           import base64,os
           from pathlib import Path
           w=Path(os.environ["WORK"])
-          for key,name in [("IOS_CERTIFICATE_P12_BASE64","certificate.p12"),("IOS_APP_PROFILE_BASE64","app.mobileprovision")]:
-              (w/name).write_bytes(base64.b64decode(os.environ[key],validate=True))
+          (w/"certificate.p12").write_bytes(base64.b64decode(os.environ["IOS_CERTIFICATE_P12_BASE64"],validate=True))
+          (w/"app.mobileprovision").write_bytes(base64.b64decode(os.environ["IOS_APP_PROFILE_BASE64"],validate=True))
           PY
           keychain="$WORK/signing.keychain-db"
           keypass="$(openssl rand -hex 24)"
@@ -66,51 +48,57 @@ jobs:
           security list-keychains -d user -s "$keychain"
           identity="$(security find-identity -v -p codesigning "$keychain" | awk -F '"' '/"Apple (Development|Distribution):/ {print $2; exit}')"
           [[ -n "$identity" ]] || { echo "No valid Apple signing identity in P12." >&2; exit 1; }
+          security cms -D -i "$WORK/app.mobileprovision" > "$WORK/profile.plist"
+          python3 - "$WORK/profile.plist" "$WORK" <<'PY'
+          import plistlib,sys,pathlib
+          p=plistlib.load(open(sys.argv[1],"rb")); e=p.get("Entitlements",{})
+          appid=e.get("application-identifier","")
+          if "." not in appid: raise SystemExit("Provisioning profile has no application-identifier.")
+          prefix,bundle=appid.split(".",1)
+          if "*" in bundle: raise SystemExit("An exact App ID profile is required for this workflow.")
+          team=(p.get("TeamIdentifier") or [None])[0]
+          if not team or e.get("com.apple.developer.team-identifier") != team: raise SystemExit("Profile Team ID is missing or inconsistent.")
+          pathlib.Path(sys.argv[2],"bundle-id").write_text(bundle)
+          pathlib.Path(sys.argv[2],"team-id").write_text(team)
+          pathlib.Path(sys.argv[2],"profile-uuid").write_text(p["UUID"])
+          plistlib.dump(e,open(pathlib.Path(sys.argv[2],"profile-entitlements.plist"),"wb"))
+          PY
           echo "SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "WORK=$WORK" >> "$GITHUB_ENV"
+          echo "BUNDLE_ID=$(cat "$WORK/bundle-id")" >> "$GITHUB_ENV"
+          echo "TEAM_ID=$(cat "$WORK/team-id")" >> "$GITHUB_ENV"
+          echo "PROFILE_UUID=$(cat "$WORK/profile-uuid")" >> "$GITHUB_ENV"
 
-      - name: Convert widget controls to in-app actions and sign
+      - name: Generate project and build the app without extensions
         run: |
           set -euo pipefail
-          mkdir -p "$WORK/unpacked"
-          unzip -q "$RUNNER_TEMP/Facet-upstream.ipa" -d "$WORK/unpacked"
-          APP="$WORK/unpacked/Payload/Facet.app"
-          test -d "$APP" || { echo "Payload/Facet.app not found." >&2; exit 1; }
-          security cms -D -i "$WORK/app.mobileprovision" > "$WORK/profile.plist"
-
-          python3 - "$APP" "$WORK/profile.plist" "$WORK" <<'PY'
-          import pathlib,plistlib,shutil,sys
-          app=pathlib.Path(sys.argv[1]); profile=plistlib.load(open(sys.argv[2],"rb")); work=pathlib.Path(sys.argv[3])
-          ent=profile.get("Entitlements",{})
-          appid=ent.get("application-identifier","")
-          if "." not in appid: raise SystemExit("Profile has no valid application-identifier.")
-          prefix,bundle=appid.split(".",1)
-          if "*" in bundle: raise SystemExit("This workflow expects an exact App ID, not a wildcard profile.")
-          team=(profile.get("TeamIdentifier") or [None])[0]
-          if not team or ent.get("com.apple.developer.team-identifier") != team: raise SystemExit("Profile Team ID is missing or inconsistent.")
-          info_path=app/"Info.plist"
-          info=plistlib.load(open(info_path,"rb"))
-          info["CFBundleIdentifier"]=bundle
-          plistlib.dump(info,open(info_path,"wb"),fmt=plistlib.FMT_BINARY)
-          plugins=app/"PlugIns"
-          removed=[]
-          if plugins.exists():
-              for ext in plugins.glob("*.appex"):
-                  removed.append(ext.name); shutil.rmtree(ext)
-              if not any(plugins.iterdir()): plugins.rmdir()
-          print("Main app Bundle ID set to:",bundle)
-          print("Removed separately signed extensions:",removed)
-          plistlib.dump(ent,open(work/"profile-entitlements.plist","wb"))
-          (app/"embedded.mobileprovision").write_bytes(pathlib.Path(work/"app.mobileprovision").read_bytes())
-          PY
-
-          codesign --force --deep --sign "$SIGNING_IDENTITY" --generate-entitlement-der \
-            --entitlements "$WORK/profile-entitlements.plist" "$APP"
+          xcodegen generate --spec project.yml
+          xcodebuild \
+            -project Facet.xcodeproj \
+            -scheme Facet \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/FacetDerived" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=YES \
+            CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            PROVISIONING_PROFILE="$PROFILE_UUID" \
+            CODE_SIGN_ENTITLEMENTS=Facet.entitlements \
+            build
+          APP="$RUNNER_TEMP/FacetDerived/Build/Products/Release-iphoneos/Facet.app"
+          test -d "$APP" || { echo "Built Facet.app not found." >&2; exit 1; }
+          if find "$APP" -type d -name '*.appex' | grep -q .; then
+            echo "Unexpected app extension found in the built app." >&2
+            exit 1
+          fi
           codesign --verify --deep --strict --verbose=2 "$APP"
-          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
-          mkdir -p "$WORK/output/Payload"
-          cp -R "$APP" "$WORK/output/Payload/"
-          (cd "$WORK/output" && zip -qr "$RUNNER_TEMP/Facet_${version}_in-app-actions_signed.ipa" Payload)
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          (cd "$RUNNER_TEMP/ipa" && zip -qr "$RUNNER_TEMP/Facet_${VERSION}_in-app-actions_signed.ipa" Payload)
 
       - name: Upload signed IPA
         uses: actions/upload-artifact@v4
