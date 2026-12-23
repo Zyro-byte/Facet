@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A11CE0000000000000000001 /* BadgeActionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11CE0000000000000000002 /* BadgeActionsView.swift */; };
 		05510D16D5ACD7195BA569BA /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = CAB785DBAE412605D3DB9499 /* Localizable.strings */; };
 		0645E321F39729A7387A989F /* CallToneTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6B54F427BF859E4B484AD7 /* CallToneTool.swift */; };
 		0C449FC8106128791212CBC1 /* WalletCardTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 901F6A907D613DE16D9E2276 /* WalletCardTool.swift */; };
@@ -101,6 +102,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A11CE0000000000000000002 /* BadgeActionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BadgeActionsView.swift; sourceTree = "<group>"; };
 		066D2BAFFD09E14B51B6593B /* WalletCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletCard.swift; sourceTree = "<group>"; };
 		0EAE9425FC10390CBDDA72A4 /* FacetLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FacetLog.swift; sourceTree = "<group>"; };
 		1097748D7EC9B75715A7F8D0 /* ToneStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToneStore.swift; sourceTree = "<group>"; };
@@ -268,6 +270,7 @@
 				3D31B8D2CA27B90E1C23CE0B /* AirDropTool.swift */,
 				1C9EA04BB9ED402D14A5280A /* AppModel.swift */,
 				46EAB6B5AE9ACBB39B983422 /* BackupsView.swift */,
+				A11CE0000000000000000002 /* BadgeActionsView.swift */,
 				C2C9C63BEF70B3C9C2B8B5B6 /* BadgeIntents.swift */,
 				D2B94EA1AEA4E57A9F2AF677 /* BadgeTool.swift */,
 				6B5659DD4E202DD2B130BCFA /* Brand.swift */,
@@ -483,6 +486,7 @@
 				B7881E8E635E897D1D715D1A /* PlistStore.swift in Sources */,
 				2377B21F97627A5FE2D6038F /* PortableSettings.swift in Sources */,
 				5BDABB6123F82D589814D421 /* RootView.swift in Sources */,
+				A11CE0000000000000000001 /* BadgeActionsView.swift in Sources */,
 				9F1A73A2B21BD0A307A1415C /* SettingsTransfer.swift in Sources */,
 				53B27E2918EC7DCE947FB7F7 /* Skins.swift in Sources */,
 				594FFE25C3978B00760E2888 /* SpringBoard.swift in Sources */,
