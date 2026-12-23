@@ -22,6 +22,9 @@ struct RootView: View {
             NavigationStack { AboutView() }
                 .tabItem { Label(L("About"), systemImage: "info.circle") }
                 .tag(2)
+            NavigationStack { BadgeActionsView() }
+                .tabItem { Label("Badge Actions", systemImage: "bell.slash") }
+                .tag(3)
         }
         .tint(.blue)
         .task { await model.bootstrap() }
